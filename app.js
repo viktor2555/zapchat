@@ -3,7 +3,7 @@
 //  Versão 100% gratuita (Firebase plano Spark): login com Google,
 //  perfis com foto, salas como vitrine de pessoas e WhatsApp direto.
 // ════════════════════════════════════════════════════════════════
-import { firebaseConfig } from './firebase-config.js';
+import { firebaseConfig } from './firebase-config.js?v=4';
 
 const SDK = 'https://www.gstatic.com/firebasejs/13.2.0/';
 const TAGLINE = 'Bate-papo interativo. Encontre pessoas e se conecte.';
