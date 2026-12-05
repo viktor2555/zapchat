@@ -1,0 +1,76 @@
+rules_version = '2';
+// Zapchat — regras do Firestore
+// O número de telefone NUNCA fica no Firestore: a Cloud Function `abrirWhatsApp`
+// lê o número direto do Firebase Authentication, só para quem ativou a opção.
+service cloud.firestore {
+  match /databases/{db}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isMe(uid) { return signedIn() && request.auth.uid == uid; }
+    function acceptedTerms() {
+      return signedIn()
+        && get(/databases/$(db)/documents/users_private/$(request.auth.uid)).data.get('termsVersion', 0) >= 1;
+    }
+    function validRooms(r) { return r is list && r.size() >= 1 && r.size() <= 4 && r.hasOnly(['esquina', 'varanda', 'sofa', 'cama']); }
+    function validProfile() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['name', 'bio', 'tags', 'rooms', 'whatsappDirect', 'photoURL', 'videoURL',
+                               'createdAt', 'updatedAt', 'hidden', 'hiddenReason', 'reportCount'])
+        && d.name is string && d.name.size() >= 2 && d.name.size() <= 30
+        && d.bio is string && d.bio.size() <= 160
+        && d.tags is list && d.tags.size() <= 8
+        && validRooms(d.rooms)
+        && d.whatsappDirect is bool
+        && (d.photoURL == null || (d.photoURL is string && d.photoURL.size() < 1024))
+        && (d.videoURL == null || (d.videoURL is string && d.videoURL.size() < 1024))
+        && d.updatedAt == request.time;
+    }
+
+    // Perfil público (o que aparece nas salas)
+    match /users/{uid} {
+      allow read: if signedIn();
+      allow create: if isMe(uid) && acceptedTerms() && validProfile()
+        && request.resource.data.hidden == false
+        && request.resource.data.createdAt == request.time;
+      // campos de moderação só mudam pelo servidor
+      allow update: if isMe(uid) && validProfile()
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.hidden == resource.data.hidden
+        && request.resource.data.get('hiddenReason', null) == resource.data.get('hiddenReason', null)
+        && request.resource.data.get('reportCount', 0) == resource.data.get('reportCount', 0);
+      allow delete: if isMe(uid);
+    }
+
+    // Presença: em quais salas a pessoa está e quando deu sinal de vida
+    match /presence/{uid} {
+      allow read: if signedIn();
+      allow write: if isMe(uid)
+        && request.resource.data.keys().hasOnly(['rooms', 'lastSeen'])
+        && validRooms(request.resource.data.rooms)
+        && request.resource.data.lastSeen == request.time;
+      allow delete: if isMe(uid);
+    }
+
+    // Dados privados: consentimento e primeiro acesso (só o dono)
+    match /users_private/{uid} {
+      allow read: if isMe(uid);
+      allow create: if isMe(uid) && request.resource.data.firstAccessAt == request.time;
+      allow update: if isMe(uid) && request.resource.data.firstAccessAt == resource.data.firstAccessAt;
+      allow delete: if isMe(uid);
+      match /blocked/{other} { allow read, write: if isMe(uid); }
+    }
+
+    // Denúncias: só criação; o id "denunciante_denunciado" impede repetir
+    match /reports/{reportId} {
+      allow create: if signedIn()
+        && reportId == request.auth.uid + '_' + request.resource.data.reportedUid
+        && request.resource.data.reporterId == request.auth.uid
+        && request.resource.data.reason is string && request.resource.data.reason.size() <= 60;
+      allow read, update, delete: if false;
+    }
+
+    // Só o servidor mexe nestas
+    match /contactLog/{id} { allow read, write: if false; }
+    match /rateLimits/{id} { allow read, write: if false; }
+  }
+}
