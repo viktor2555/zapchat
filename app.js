@@ -1,9 +1,9 @@
 // ════════════════════════════════════════════════════════════════
 //  ZAPCHAT (web) — Bate-papo interativo. Encontre pessoas e se conecte.
-//  Login real por SMS (Firebase Phone Auth), perfis com foto/vídeo,
-//  salas como vitrine de pessoas e chamada direta no WhatsApp.
+//  Versão 100% gratuita (Firebase plano Spark): login com Google,
+//  perfis com foto, salas como vitrine de pessoas e WhatsApp direto.
 // ════════════════════════════════════════════════════════════════
-import { firebaseConfig, FUNCTIONS_REGION } from './firebase-config.js';
+import { firebaseConfig } from './firebase-config.js';
 
 const SDK = 'https://www.gstatic.com/firebasejs/13.2.0/';
 const TAGLINE = 'Bate-papo interativo. Encontre pessoas e se conecte.';
@@ -11,7 +11,7 @@ const TERMS_VERSION = 1;
 const ONLINE_MS = 3 * 60_000;        // online = sinal nos últimos 3 min
 const RECENT_MS = 24 * 3600_000;     // mostra também quem passou nas últimas 24 h
 const HEARTBEAT_MS = 60_000;
-const MAX_VIDEO_S = 30, MAX_VIDEO_MB = 30;
+const MAX_PHOTO_CHARS = 280_000; // foto guardada no próprio Firestore (sem Storage)
 
 const ROOMS = [
   { id: 'esquina', name: 'Esquina da Rede', topic: 'tech', desc: 'Tecnologia, apps e internet' },
@@ -26,7 +26,7 @@ const TOPIC = {
   geral:   { ring: ['#FDA4AF', '#BE123C'], icon: 'M3 18V8M3 14h18v4M21 18v-6a2 2 0 0 0-2-2h-8v4M7 12.5a1.5 1.5 0 1 0 0-.01' },
 };
 const PALETTE = [['#FDBA74', '#9A4A0C'], ['#BEF264', '#4D7C0F'], ['#A5B4FC', '#4338CA'], ['#FDA4AF', '#BE123C'], ['#6EE7B7', '#047857'], ['#D8B4FE', '#7E22CE'], ['#FCD34D', '#B45309']];
-const REASONS = ['Perfil falso', 'Spam ou golpe', 'Assédio ou ameaça', 'Conteúdo sexual', 'Discurso de ódio', 'Menor de idade', 'Outro motivo'];
+const REASONS = ['Perfil falso', 'Número de WhatsApp de outra pessoa', 'Spam ou golpe', 'Assédio ou ameaça', 'Conteúdo sexual', 'Discurso de ódio', 'Menor de idade', 'Outro motivo'];
 
 // ───────────── utilidades ─────────────
 const $ = (s) => document.querySelector(s);
@@ -77,7 +77,7 @@ const I = {
 const S = {
   step: 'loading',            // loading | config | login | terms | setup | app | error
   uid: null, me: null, priv: null,
-  phone: '', codeSent: false, busy: false,
+  busy: false, contact: null,      // contact = meu WhatsApp salvo
   view: 'home', room: null, query: '',
   presence: {},               // roomId -> [{uid, lastSeen}]
   roomsLoaded: {},
@@ -90,7 +90,7 @@ const app = $('#app');
 // ════════════════════════════════════════════════════════════════
 //  RENDER
 // ════════════════════════════════════════════════════════════════
-const KEEP = ['tel', 'otp', 'pName', 'pBio', 'pTag', 'pWa', 't1', 't2', 'q'];
+const KEEP = ['pName', 'pBio', 'pTag', 'pWa', 'pPhone', 't1', 't2', 'q'];
 function render() {
   let html = '';
   switch (S.step) {
@@ -121,9 +121,10 @@ function render() {
 let toastT;
 function toast(t, ms = 3000) { S.toast = t; render(); clearTimeout(toastT); toastT = setTimeout(() => { S.toast = null; render(); }, ms); }
 
+const safePhoto = (u) => typeof u === 'string' && (u.startsWith('data:image/') || u.startsWith('blob:'));
 function avatar(p, size = 48, online = false) {
   const [ring, ink] = colorOf(p?.uid || p?.name);
-  const inner = p?.photoURL ? `<img src="${esc(p.photoURL)}" alt="">` : `<span style="color:${ink};font-size:${Math.round(size * 0.34)}px">${initials(p?.name)}</span>`;
+  const inner = safePhoto(p?.photoURL) ? `<img src="${esc(p.photoURL)}" alt="">` : `<span style="color:${ink};font-size:${Math.round(size * 0.34)}px">${initials(p?.name)}</span>`;
   return `<span class="ring" style="width:${size}px;height:${size}px;background:${ring};${size > 60 ? 'padding:4px' : ''}">${inner}${online ? '<i class="online"></i>' : ''}</span>`;
 }
 
@@ -141,22 +142,14 @@ function viewError() {
     <button class="btn" data-a="reload">Tentar novamente</button><button class="btn soft" data-a="logout">Sair</button></div>`;
 }
 function viewLogin() {
-  return `<div class="screen pad" style="padding-top:64px;gap:14px">
-    <img src="logo.png" alt="Logotipo do Zapchat" style="width:96px;height:96px;align-self:center;filter:drop-shadow(0 12px 22px rgba(217,36,63,.3))">
-    <h1 style="font-size:32px;font-weight:800;text-align:center;letter-spacing:-.5px">Zapchat</h1>
-    <p class="muted" style="margin:0 0 10px;text-align:center;font-size:16px;line-height:23px">${TAGLINE}</p>
-    <label class="lbl" for="tel" style="margin:0">Seu número de celular (com DDD)</label>
-    <div style="display:flex;gap:8px">
-      <div class="field" style="width:auto;display:flex;align-items:center;font-weight:600">+55</div>
-      <input id="tel" class="field" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="(11) 91234-5678" ${S.codeSent ? 'disabled' : ''}>
-    </div>
-    ${S.codeSent ? `
-      <label class="lbl" for="otp" style="margin:0">Código que chegou por SMS</label>
-      <input id="otp" class="field" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" style="text-align:center;letter-spacing:12px;font-size:22px;font-weight:700">
-      <button class="btn" data-a="verify" ${S.busy ? 'disabled' : ''}>${S.busy ? '<span class="spinner" style="width:20px;height:20px;border-width:2.5px"></span>' : 'Entrar'}</button>
-      <button class="btn soft" data-a="changePhone" style="height:44px">Trocar número</button>`
-    : `<button class="btn" data-a="sendCode" ${S.busy ? 'disabled' : ''}>${S.busy ? '<span class="spinner" style="width:20px;height:20px;border-width:2.5px"></span>' : 'Receber código por SMS'}</button>`}
-    <p class="muted" style="margin:auto 0 24px;font-size:13.5px;text-align:center;line-height:19px">Seu número é usado para entrar e só vai para quem você deixar te chamar no WhatsApp. Depois do primeiro acesso, você continua conectado neste aparelho.</p>
+  return `<div class="screen pad" style="padding-top:72px;gap:14px">
+    <img src="logo.png" alt="Logotipo do Zapchat" style="width:104px;height:104px;align-self:center;filter:drop-shadow(0 12px 22px rgba(217,36,63,.3))">
+    <h1 style="font-size:34px;font-weight:800;text-align:center;letter-spacing:-.5px">Zapchat</h1>
+    <p class="muted" style="margin:0 0 24px;text-align:center;font-size:16px;line-height:23px">${TAGLINE}</p>
+    <button class="btn" data-a="google" ${S.busy ? 'disabled' : ''} style="background:#fff;color:#1C1C1E;border:1.5px solid #E5E5EA;box-shadow:0 4px 14px rgba(28,28,30,.08)">
+      ${S.busy ? '<span class="spinner" style="width:20px;height:20px;border-width:2.5px"></span>' : `<svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg> Entrar com Google`}
+    </button>
+    <p class="muted" style="margin:auto 0 24px;font-size:13.5px;text-align:center;line-height:19px">Usamos sua conta Google só para entrar. Depois do primeiro acesso, você continua conectado neste aparelho.</p>
   </div>`;
 }
 function viewTerms() {
@@ -164,11 +157,11 @@ function viewTerms() {
   return `<div class="screen" style="padding:40px 22px 18px;gap:10px">
     <h1 style="font-size:28px;font-weight:800">Antes de entrar</h1>
     <div class="scroll" style="display:flex;flex-direction:column;gap:10px">
-      ${card('O que é o Zapchat', 'Um lugar para encontrar pessoas pelas salas, perfis, fotos e vídeos. A conversa acontece no WhatsApp de cada um.')}
-      ${card('Seu perfil é público', 'Foto, vídeo, nome, bio e interesses aparecem para todos que estão nas salas que você escolher.')}
-      ${card('Seu número', 'Só é enviado a alguém se você ativar "Pode me chamar no WhatsApp". Com a opção ativa, quem tocar em Chamar vai abrir uma conversa com você e verá seu número.')}
+      ${card('O que é o Zapchat', 'Um lugar para encontrar pessoas pelas salas, perfis e fotos. A conversa acontece no WhatsApp de cada um.')}
+      ${card('Seu perfil é público', 'Foto, nome, bio e interesses aparecem para todos que estão nas salas que você escolher.')}
+      ${card('Seu WhatsApp', 'Você só informa o número se ativar "Pode me chamar no WhatsApp". Com a opção ativa, pessoas logadas no Zapchat podem abrir uma conversa com você e ver o seu número. Use apenas o seu próprio número.')}
       ${card('Regras', 'Proibido perfil falso, assédio, golpes, conteúdo sexual e ódio. Perfis denunciados são ocultados e revisados. Use Bloquear e Denunciar sempre que precisar.')}
-      ${card('Dados e LGPD', 'Você pode editar o perfil, apagar o vídeo ou excluir a conta a qualquer momento em Meu perfil.')}
+      ${card('Dados e LGPD', 'Você pode editar o perfil, desativar o WhatsApp ou excluir a conta a qualquer momento em Meu perfil.')}
     </div>
     <label style="display:flex;gap:12px;align-items:flex-start;font-size:15px;line-height:21px;cursor:pointer;padding:6px 0"><input type="checkbox" id="t1" style="width:22px;height:22px;accent-color:#D93451;margin:0;flex-shrink:0"> Li e aceito os Termos de Uso e entendo que meu perfil é público.</label>
     <label style="display:flex;gap:12px;align-items:center;font-size:15px;cursor:pointer;padding:6px 0"><input type="checkbox" id="t2" style="width:22px;height:22px;accent-color:#D93451;margin:0;flex-shrink:0"> Confirmo que tenho 18 anos ou mais.</label>
@@ -180,16 +173,15 @@ function viewTerms() {
 // formulário de perfil (criação e edição)
 function newDraft() {
   const m = S.me || {};
-  return { photoURL: m.photoURL || null, videoURL: m.videoURL || null, photoBlob: null, photoPreview: null, videoFile: null, videoPreview: null, removeVideo: false, tags: [...(m.tags || [])], rooms: [...(m.rooms || [])] };
+  return { photoURL: m.photoURL || null, photoData: null, tags: [...(m.tags || [])], rooms: [...(m.rooms || [])] };
 }
 function profileForm() {
   const d = S.draft; const m = S.me || {};
-  const photo = d.photoPreview || d.photoURL;
-  const video = d.removeVideo ? null : (d.videoPreview || d.videoURL);
+  const photo = d.photoData || d.photoURL;
   return `
     <div style="display:flex;flex-direction:column;align-items:center;gap:8px">
       <label style="position:relative;cursor:pointer">
-        <span class="ring" style="width:104px;height:104px;padding:4px;background:#FDBA74">${photo ? `<img src="${esc(photo)}" alt="Sua foto">` : '<span style="color:#9A4A0C;font-size:30px">+</span>'}</span>
+        <span class="ring" style="width:104px;height:104px;padding:4px;background:#FDBA74">${safePhoto(photo) ? `<img src="${esc(photo)}" alt="Sua foto">` : '<span style="color:#9A4A0C;font-size:30px">+</span>'}</span>
         <input type="file" id="photo" accept="image/*" style="display:none">
       </label>
       <span class="muted" style="font-size:13px">Toque para ${photo ? 'trocar a' : 'escolher uma'} foto</span>
@@ -202,21 +194,20 @@ function profileForm() {
     <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">${d.tags.map((t, i) => `<button class="tag" data-a="rmTag" data-i="${i}" aria-label="Remover ${esc(t)}">#${esc(t)} ×</button>`).join('')}</div>
     <input id="pTag" class="field" maxlength="20" placeholder="Digite um interesse e aperte Enter" enterkeyhint="done">
 
-    <label class="lbl">Vídeo no perfil (opcional, até ${MAX_VIDEO_S} s)</label>
-    ${video ? `<video src="${esc(video)}" class="media" style="aspect-ratio:16/10" controls playsinline muted></video>
-      <div style="display:flex;gap:8px;margin-top:8px"><label class="btn soft" style="height:42px;cursor:pointer">Trocar vídeo<input type="file" id="video" accept="video/*" style="display:none"></label><button class="btn soft" data-a="rmVideo" style="height:42px">Remover</button></div>`
-    : `<label class="btn soft" style="height:48px;cursor:pointer">Adicionar vídeo<input type="file" id="video" accept="video/*" style="display:none"></label>`}
-
     <label class="lbl">Em quais salas seu perfil aparece</label>
     <div style="display:flex;flex-wrap:wrap;gap:8px">${ROOMS.map((r) => `<button class="chip ${d.rooms.includes(r.id) ? 'on' : ''}" data-a="toggleRoom" data-id="${r.id}" aria-pressed="${d.rooms.includes(r.id)}">${esc(r.name)}</button>`).join('')}</div>
 
     <div style="display:flex;align-items:center;gap:12px;background:var(--field);border-radius:16px;padding:14px;margin-top:16px">
       <div style="flex:1"><div style="font-weight:600">Pode me chamar no WhatsApp</div>
-      <div class="muted" style="font-size:13px;line-height:18px;margin-top:2px">Ativado: quem tocar em "Chamar" abre uma conversa com você e vê seu número. Desativado: seu perfil só aparece.</div></div>
+      <div class="muted" style="font-size:13px;line-height:18px;margin-top:2px">Ativado: quem estiver logado e tocar em "Chamar" abre uma conversa com você e vê seu número. Desativado: seu perfil só aparece.</div></div>
       <label class="switch"><input type="checkbox" id="pWa" ${m.whatsappDirect ? 'checked' : ''} aria-label="Pode me chamar no WhatsApp"><span></span></label>
     </div>
-    <p id="pErr" class="err" role="alert"></p>
-    <div id="upWrap" style="display:none"><div class="muted" style="font-size:13px" id="upLbl">Enviando…</div><div class="progress"><i id="upBar"></i></div></div>`;
+    <label class="lbl" for="pPhone">Seu WhatsApp com DDD (só se ativar acima)</label>
+    <div style="display:flex;gap:8px">
+      <div class="field" style="width:auto;display:flex;align-items:center;font-weight:600">+55</div>
+      <input id="pPhone" class="field" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="(11) 91234-5678" value="${esc(S.contact ? maskBR(S.contact.slice(3)) : '')}">
+    </div>
+    <p id="pErr" class="err" role="alert"></p>`;
 }
 function viewSetup() {
   S.draft ||= newDraft();
@@ -276,8 +267,7 @@ function viewHome() {
 function card(p) {
   const on = isOnline(p); const [ring, ink] = colorOf(p.uid);
   return `<button class="card" data-a="viewProfile" data-u="${p.uid}" aria-label="Ver perfil de ${esc(p.name)}">
-    <div class="ph" style="background:${ring}22;color:${ink}">${p.photoURL ? `<img src="${esc(p.photoURL)}" alt="" loading="lazy">` : initials(p.name)}
-      ${p.videoURL ? `<span class="vid">${I.play} vídeo</span>` : ''}
+    <div class="ph" style="background:${ring}22;color:${ink}">${safePhoto(p.photoURL) ? `<img src="${esc(p.photoURL)}" alt="" loading="lazy">` : initials(p.name)}
       <span class="dot">${on ? '<i></i>online' : esc(ago(p.lastSeen))}</span></div>
     <div class="info"><div class="nm">${esc(p.name)}</div><div class="bio">${esc(p.bio || p.tags.map((t) => '#' + t).join(' '))}</div></div>
   </button>`;
@@ -319,8 +309,7 @@ function viewSheet() {
       else if (p.whatsappDirect) cta = `<button class="btn" data-a="callWa" data-u="${s.u}" ${S.busy ? 'disabled' : ''}>${I.chat} ${S.busy ? 'Abrindo…' : 'Chamar no WhatsApp'}</button>`;
       else cta = '<button class="btn soft" disabled>Não recebe chamadas no WhatsApp</button>';
       inner = `<div style="padding:6px 22px 0;display:flex;flex-direction:column;gap:12px">
-        ${p.videoURL ? `<video src="${esc(p.videoURL)}" class="media" controls playsinline autoplay muted loop ${p.photoURL ? `poster="${esc(p.photoURL)}"` : ''}></video>`
-          : p.photoURL ? `<img src="${esc(p.photoURL)}" alt="Foto de ${esc(p.name)}" class="media">` : `<div style="display:flex;justify-content:center;padding-top:10px">${avatar(p, 110)}</div>`}
+        ${safePhoto(p.photoURL) ? `<img src="${esc(p.photoURL)}" alt="Foto de ${esc(p.name)}" class="media">` : `<div style="display:flex;justify-content:center;padding-top:10px">${avatar(p, 110)}</div>`}
         <div><h2 style="font-size:26px;font-weight:800">${esc(p.name)}</h2>
           <p class="muted" style="margin:2px 0 0;font-size:14px">${on ? '<span style="color:var(--brand);font-weight:600">● online agora</span>' : pres ? 'visto ' + esc(ago(pres.lastSeen)) : ''}${p.createdAt ? ` · no Zapchat desde ${esc(since(p.createdAt))}` : ''}</p></div>
         ${p.bio ? `<p style="margin:0;color:#48484A;font-size:15.5px;line-height:22px">${esc(p.bio)}</p>` : ''}
@@ -336,7 +325,7 @@ function viewSheet() {
   } else if (s.type === 'myProfile') {
     inner = `<div style="padding:4px 24px 0">
       <h2 style="margin:0 0 4px;font-size:22px">Meu perfil</h2>
-      <p class="muted" style="margin:0 0 14px;font-size:13.5px">${esc(S.priv?.phoneMasked || '')}${S.priv?.firstAccessAt ? ` · primeiro acesso em ${new Date(S.priv.firstAccessAt).toLocaleDateString('pt-BR')}` : ''}</p>
+      <p class="muted" style="margin:0 0 14px;font-size:13.5px">${esc(S.priv?.email || '')}${S.priv?.firstAccessAt ? ` · primeiro acesso em ${new Date(S.priv.firstAccessAt).toLocaleDateString('pt-BR')}` : ''}</p>
       ${profileForm()}
       <button class="btn" data-a="saveProfile" ${S.busy ? 'disabled' : ''}>${S.busy ? 'Salvando…' : 'Salvar perfil'}</button>
       ${S.blocked.size ? `<p class="muted" style="font-size:13px;margin:14px 0 0">${S.blocked.size} pessoa(s) bloqueada(s). Abra o perfil dela para desbloquear.</p>` : ''}
@@ -352,17 +341,17 @@ function viewSheet() {
 // ════════════════════════════════════════════════════════════════
 //  FIREBASE
 // ════════════════════════════════════════════════════════════════
-let F = {}; let auth, db, storage, functions, verifier, confirmation;
+let F = {}; let auth, db;
 const unsubs = [];
 
 async function boot() {
   if (!firebaseConfig.apiKey || firebaseConfig.apiKey === 'COLE_AQUI') { S.step = 'config'; render(); return; }
   try {
-    const [a, au, fs, st, fn] = await Promise.all(['firebase-app.js', 'firebase-auth.js', 'firebase-firestore.js', 'firebase-storage.js', 'firebase-functions.js'].map((m) => import(SDK + m)));
-    F = { ...a, ...au, ...fs, ...st, ...fn };
+    const [a, au, fs] = await Promise.all(['firebase-app.js', 'firebase-auth.js', 'firebase-firestore.js'].map((m) => import(SDK + m)));
+    F = { ...a, ...au, ...fs };
     const fapp = F.initializeApp(firebaseConfig);
     auth = F.getAuth(fapp); auth.languageCode = 'pt';
-    db = F.getFirestore(fapp); storage = F.getStorage(fapp); functions = F.getFunctions(fapp, FUNCTIONS_REGION);
+    db = F.getFirestore(fapp);
     F.onAuthStateChanged(auth, onAuth);
   } catch (e) {
     console.error(e); S.step = 'error'; S.error = 'Verifique sua conexão com a internet.'; render();
@@ -371,17 +360,17 @@ async function boot() {
 
 async function onAuth(user) {
   stopListeners();
-  if (!user) { Object.assign(S, { step: 'login', uid: null, me: null, priv: null, codeSent: false, busy: false, sheet: null, view: 'home' }); render(); return; }
-  S.step = 'loading'; S.uid = user.uid; S.busy = false; S.codeSent = false; render();
+  if (!user) { Object.assign(S, { step: 'login', uid: null, me: null, priv: null, contact: null, busy: false, sheet: null, view: 'home' }); render(); return; }
+  S.step = 'loading'; S.uid = user.uid; S.busy = false; render();
   try {
     const privRef = F.doc(db, 'users_private', user.uid);
     const privSnap = await F.getDoc(privRef);
     if (!privSnap.exists()) await F.setDoc(privRef, { firstAccessAt: F.serverTimestamp(), lastLoginAt: F.serverTimestamp() });
     else await F.updateDoc(privRef, { lastLoginAt: F.serverTimestamp() });
     const priv = privSnap.data() || {};
-    const digits = (user.phoneNumber || '').replace(/\D/g, '').slice(2);
-    S.priv = { ...priv, firstAccessAt: millis(priv.firstAccessAt) || Date.now(), phoneMasked: digits ? `+55 ${maskBR(digits).replace(/\d(?=\d{4})/g, '•')}` : '' };
-    const meSnap = await F.getDoc(F.doc(db, 'users', user.uid));
+    S.priv = { ...priv, firstAccessAt: millis(priv.firstAccessAt) || Date.now(), email: user.email || '' };
+    const [meSnap, contactSnap] = await Promise.all([F.getDoc(F.doc(db, 'users', user.uid)), F.getDoc(F.doc(db, 'contacts', user.uid))]);
+    S.contact = contactSnap.exists() ? contactSnap.data().phone : null;
     S.me = meSnap.exists() ? mapUser(user.uid, meSnap.data()) : null;
     if ((priv.termsVersion || 0) < TERMS_VERSION) S.step = 'terms';
     else if (!S.me) { S.step = 'setup'; S.draft = newDraft(); }
@@ -392,7 +381,7 @@ async function onAuth(user) {
   }
 }
 function mapUser(uid, d) {
-  return { uid, name: d.name || '', bio: d.bio || '', tags: d.tags || [], rooms: d.rooms || [], photoURL: d.photoURL || null, videoURL: d.videoURL || null,
+  return { uid, name: d.name || '', bio: d.bio || '', tags: d.tags || [], rooms: d.rooms || [], photoURL: d.photo || null,
     whatsappDirect: !!d.whatsappDirect, hidden: !!d.hidden, createdAt: millis(d.createdAt) };
 }
 const loadingUsers = new Set();
@@ -414,9 +403,10 @@ function startApp() {
   document.addEventListener('visibilitychange', vis); unsubs.push(() => document.removeEventListener('visibilitychange', vis));
   unsubs.push(F.onSnapshot(F.collection(db, 'users_private', S.uid, 'blocked'), (s) => { S.blocked = new Set(s.docs.map((d) => d.id)); render(); }, () => {}));
   for (const r of ROOMS) {
-    const q = F.query(F.collection(db, 'presence'), F.where('rooms', 'array-contains', r.id), F.orderBy('lastSeen', 'desc'), F.limit(80));
+    // sem orderBy: não precisa criar índice no Firestore (ordenamos aqui)
+    const q = F.query(F.collection(db, 'presence'), F.where('rooms', 'array-contains', r.id), F.limit(300));
     unsubs.push(F.onSnapshot(q, (s) => {
-      S.presence[r.id] = s.docs.map((d) => ({ uid: d.id, lastSeen: millis(d.data({ serverTimestamps: 'estimate' }).lastSeen) }));
+      S.presence[r.id] = s.docs.map((d) => ({ uid: d.id, lastSeen: millis(d.data({ serverTimestamps: 'estimate' }).lastSeen) })).sort((a, b) => b.lastSeen - a.lastSeen);
       S.roomsLoaded[r.id] = true; render();
     }, (e) => { console.error('presença', e); S.roomsLoaded[r.id] = true; toast('Falha ao carregar ' + r.name + '. ' + friendly(e)); }));
   }
@@ -431,81 +421,49 @@ async function beat() {
 function friendly(e) {
   const c = e?.code || '';
   const map = {
-    'auth/invalid-phone-number': 'Número inválido. Use DDD + número.',
+    'auth/popup-closed-by-user': 'Login cancelado.',
+    'auth/cancelled-popup-request': 'Login cancelado.',
     'auth/too-many-requests': 'Muitas tentativas. Aguarde alguns minutos.',
-    'auth/invalid-verification-code': 'Código incorreto. Confira o SMS.',
-    'auth/code-expired': 'O código expirou. Peça um novo.',
-    'auth/quota-exceeded': 'Limite de SMS do projeto atingido. Tente mais tarde.',
-    'auth/captcha-check-failed': 'A verificação de segurança falhou. Recarregue a página.',
     'auth/unauthorized-domain': 'Este endereço não está autorizado no Firebase (Authentication › Configurações › Domínios autorizados).',
-    'auth/operation-not-allowed': 'O login por telefone não está ativado no Firebase.',
-    'auth/billing-not-enabled': 'O projeto Firebase precisa estar no plano Blaze para enviar SMS.',
+    'auth/operation-not-allowed': 'O login com Google não está ativado no Firebase (Authentication › Método de login › Google).',
     'auth/requires-recent-login': 'Por segurança, saia, entre de novo e tente outra vez.',
     'auth/network-request-failed': 'Sem conexão com a internet.',
     'permission-denied': 'Sem permissão. As regras do Firestore foram publicadas?',
-    'failed-precondition': 'Falta criar um índice no Firestore (veja COMO-PUBLICAR.md).',
+    'failed-precondition': 'O Firestore ainda não está pronto. Tente de novo em instantes.',
     'unavailable': 'Sem conexão com o servidor.',
   };
-  if (c.startsWith('functions/')) return e.message || 'Não foi possível agora.';
   return map[c] || map[c.replace(/^firestore\//, '')] || e?.message || 'Algo deu errado.';
 }
 
-// ───────────── uploads ─────────────
-function upload(path, blob, contentType, label) {
-  return new Promise((resolve, reject) => {
-    const task = F.uploadBytesResumable(F.ref(storage, path), blob, { contentType });
-    $('#upWrap') && ($('#upWrap').style.display = 'block'); $('#upLbl') && ($('#upLbl').textContent = label);
-    task.on('state_changed', (s) => { const b = $('#upBar'); if (b) b.style.width = Math.round((s.bytesTransferred / s.totalBytes) * 100) + '%'; },
-      reject, async () => resolve((await F.getDownloadURL(task.snapshot.ref)) + '&v=' + Date.now()));
-  });
-}
-function resizeImage(file, size = 640) {
+// ───────────── foto (guardada no Firestore, sem Storage) ─────────────
+function resizeImage(file, size = 360) {
   return new Promise((resolve, reject) => {
     const img = new Image(); img.onerror = () => reject(new Error('Imagem inválida'));
     img.onload = () => {
       const s = Math.min(img.width, img.height); const c = document.createElement('canvas'); c.width = c.height = size;
       c.getContext('2d').drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, size, size);
-      c.toBlob((b) => (b ? resolve(b) : reject(new Error('Falha ao processar a imagem'))), 'image/jpeg', 0.85);
       URL.revokeObjectURL(img.src);
+      let q = 0.82, url = c.toDataURL('image/jpeg', q);
+      while (url.length > MAX_PHOTO_CHARS && q > 0.35) { q -= 0.1; url = c.toDataURL('image/jpeg', q); }
+      url.length > MAX_PHOTO_CHARS ? reject(new Error('Foto muito pesada, escolha outra.')) : resolve(url);
     };
     img.src = URL.createObjectURL(file);
   });
 }
-function videoDuration(file) {
-  return new Promise((resolve) => {
-    const v = document.createElement('video'); v.preload = 'metadata';
-    v.onloadedmetadata = () => { resolve(v.duration); URL.revokeObjectURL(v.src); };
-    v.onerror = () => resolve(NaN); v.src = URL.createObjectURL(file);
-  });
-}
-
 // ════════════════════════════════════════════════════════════════
 //  AÇÕES
 // ════════════════════════════════════════════════════════════════
 const A = {
   reload() { location.reload(); },
-  async sendCode() {
-    const digits = ($('#tel').value || '').replace(/\D/g, '');
-    if (digits.length < 10 || digits.length > 11) return toast('Informe DDD + número, ex.: 11 91234-5678.');
+  async google() {
     S.busy = true; render();
-    try {
-      verifier ||= new F.RecaptchaVerifier(auth, 'recaptcha', { size: 'invisible' });
-      confirmation = await F.signInWithPhoneNumber(auth, '+55' + digits, verifier);
-      S.codeSent = true; S.busy = false; render(); setTimeout(() => $('#otp')?.focus(), 50);
-      toast('Código enviado por SMS para (' + digits.slice(0, 2) + ') ' + digits.slice(2));
-    } catch (e) {
-      console.error(e); S.busy = false;
-      try { verifier?.clear(); } catch {} verifier = null; $('#recaptcha').innerHTML = '';
-      toast(friendly(e), 5000);
+    const provider = new F.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    try { await F.signInWithPopup(auth, provider); }
+    catch (e) {
+      if (e?.code === 'auth/popup-blocked' || e?.code === 'auth/operation-not-supported-in-this-environment') { await F.signInWithRedirect(auth, provider); return; }
+      S.busy = false; toast(friendly(e), 5000);
     }
-  },
-  changePhone() { S.codeSent = false; confirmation = null; render(); },
-  async verify() {
-    const code = ($('#otp').value || '').trim();
-    if (!/^\d{6}$/.test(code)) return toast('Digite os 6 dígitos do SMS.');
-    S.busy = true; render();
-    try { await confirmation.confirm(code); /* onAuth assume daqui */ }
-    catch (e) { S.busy = false; toast(friendly(e)); }
   },
   async acceptTerms() {
     try {
@@ -517,26 +475,27 @@ const A = {
   },
   async logout() { stopListeners(); S.sheet = null; await F.signOut?.(auth); },
   rmTag(el) { S.draft.tags.splice(+el.dataset.i, 1); render(); },
-  rmVideo() { S.draft.removeVideo = true; S.draft.videoFile = null; S.draft.videoPreview = null; render(); },
   toggleRoom(el) { const id = el.dataset.id; const r = S.draft.rooms; const i = r.indexOf(id); i >= 0 ? r.splice(i, 1) : r.push(id); render(); },
   async saveProfile() {
     const d = S.draft; const err = (m) => { $('#pErr').textContent = m; $('#pErr').scrollIntoView({ block: 'center' }); };
     const name = $('#pName').value.trim(), bio = $('#pBio').value.trim(), wa = $('#pWa').checked;
+    const digits = ($('#pPhone').value || '').replace(/\D/g, '');
     if (name.length < 2) return err('O nome precisa ter pelo menos 2 letras.');
-    if (!d.photoBlob && !d.photoURL) return err('Coloque uma foto: é ela que as pessoas veem nas salas.');
+    if (!d.photoData && !d.photoURL) return err('Coloque uma foto: é ela que as pessoas veem nas salas.');
     if (!d.rooms.length) return err('Escolha pelo menos uma sala para aparecer.');
+    if (wa && !/^[1-9][0-9]9?[0-9]{8}$/.test(digits)) return err('Para ativar o WhatsApp, digite seu número com DDD, ex.: 11 91234-5678.');
     if (profane([name, bio, ...d.tags].join(' '))) return err('Nome, bio ou interesses com termos não permitidos.');
     S.busy = true; render();
     try {
-      let photoURL = d.photoURL, videoURL = d.removeVideo ? null : d.videoURL;
-      if (d.photoBlob) photoURL = await upload(`avatars/${S.uid}.jpg`, d.photoBlob, 'image/jpeg', 'Enviando foto…');
-      if (d.removeVideo && S.me?.videoURL) await F.deleteObject(F.ref(storage, `videos/${S.uid}/perfil`)).catch(() => {});
-      if (d.videoFile) videoURL = await upload(`videos/${S.uid}/perfil`, d.videoFile, d.videoFile.type || 'video/mp4', 'Enviando vídeo…');
-      const data = { name, bio, tags: d.tags, rooms: d.rooms, whatsappDirect: wa, photoURL, videoURL, updatedAt: F.serverTimestamp() };
+      const photo = d.photoData || d.photoURL;
+      const data = { name, bio, tags: d.tags, rooms: d.rooms, whatsappDirect: wa, photo, updatedAt: F.serverTimestamp() };
       const first = !S.me;
       if (first) Object.assign(data, { createdAt: F.serverTimestamp(), hidden: false });
+      // contato primeiro: assim ninguém vê o botão "Chamar" sem número salvo
+      if (wa) { await F.setDoc(F.doc(db, 'contacts', S.uid), { phone: '+55' + digits }); S.contact = '+55' + digits; }
       await F.setDoc(F.doc(db, 'users', S.uid), data, { merge: true });
-      S.me = { ...(S.me || {}), ...data, uid: S.uid, createdAt: S.me?.createdAt || Date.now(), hidden: S.me?.hidden || false };
+      if (!wa && S.contact) { await F.deleteDoc(F.doc(db, 'contacts', S.uid)).catch(() => {}); S.contact = null; }
+      S.me = { uid: S.uid, name, bio, tags: d.tags, rooms: d.rooms, whatsappDirect: wa, photoURL: photo, createdAt: S.me?.createdAt || Date.now(), hidden: S.me?.hidden || false };
       S.users[S.uid] = S.me; S.busy = false; S.draft = null; S.sheet = null;
       if (first) startApp(); else beat();
       render(); toast(first ? `Bem-vindo(a) ao Zapchat, ${name}!` : 'Perfil salvo');
@@ -553,14 +512,19 @@ const A = {
   myProfile() { S.draft = newDraft(); S.sheet = { type: 'myProfile' }; render(); },
   closeSheet() { if (S.busy) return; S.sheet = null; S.draft = S.step === 'setup' ? S.draft : null; render(); },
   async callWa(el) {
-    const u = el.dataset.u;
+    const u = el.dataset.u; const p = S.users[u];
     const win = window.open('', '_blank'); // abre já no toque para não ser bloqueado
     S.busy = true; render();
     try {
-      const res = await F.httpsCallable(functions, 'abrirWhatsApp')({ targetUid: u });
-      if (win) win.location.href = res.data.url; else location.href = res.data.url;
-    } catch (e) { win?.close(); toast(friendly(e), 4500); }
-    finally { S.busy = false; render(); }
+      const snap = await F.getDoc(F.doc(db, 'contacts', u));
+      if (!snap.exists()) throw Object.assign(new Error(), { code: 'permission-denied' });
+      const text = `Oi, ${p?.name || ''}! Sou ${S.me.name} e te encontrei no Zapchat.`;
+      const url = `https://wa.me/${snap.data().phone.replace(/\D/g, '')}?text=${encodeURIComponent(text)}`;
+      if (win) win.location.href = url; else location.href = url;
+    } catch (e) {
+      win?.close();
+      toast(e?.code === 'permission-denied' ? 'Essa pessoa não recebe chamadas no WhatsApp.' : friendly(e), 4500);
+    } finally { S.busy = false; render(); }
   },
   startReport() { S.sheet = { ...S.sheet, reporting: true }; render(); },
   async report(el) {
@@ -582,11 +546,21 @@ const A = {
   async deleteAccount() {
     if (!S.sheet.confirmDelete) { S.sheet = { ...S.sheet, confirmDelete: true }; render(); return; }
     S.busy = true; render();
+    const uid = S.uid; const user = auth.currentUser;
     try {
-      const user = auth.currentUser; stopListeners();
-      await Promise.allSettled([F.deleteObject(F.ref(storage, `avatars/${S.uid}.jpg`)), F.deleteObject(F.ref(storage, `videos/${S.uid}/perfil`))]);
-      await Promise.allSettled([F.deleteDoc(F.doc(db, 'users', S.uid)), F.deleteDoc(F.doc(db, 'presence', S.uid))]);
-      await F.deleteUser(user); // a Cloud Function apaga o que sobrar
+      stopListeners();
+      const blocked = await F.getDocs(F.collection(db, 'users_private', uid, 'blocked')).catch(() => null);
+      await Promise.allSettled([
+        F.deleteDoc(F.doc(db, 'users', uid)), F.deleteDoc(F.doc(db, 'presence', uid)), F.deleteDoc(F.doc(db, 'contacts', uid)),
+        ...(blocked ? blocked.docs.map((d) => F.deleteDoc(d.ref)) : []),
+      ]);
+      await F.deleteDoc(F.doc(db, 'users_private', uid)).catch(() => {});
+      try { await F.deleteUser(user); }
+      catch (e) {
+        if (e?.code !== 'auth/requires-recent-login') throw e;
+        await F.reauthenticateWithPopup(user, new F.GoogleAuthProvider());
+        await F.deleteUser(user);
+      }
       S.busy = false; toast('Conta excluída. Até mais!');
     } catch (e) { S.busy = false; toast(friendly(e), 5000); onAuth(auth.currentUser); }
   },
@@ -599,27 +573,17 @@ app.addEventListener('click', (e) => {
 });
 app.addEventListener('input', (e) => {
   if (e.target.id === 'q') { S.query = e.target.value; render(); }
-  if (e.target.id === 'tel') { const d = e.target.value.replace(/\D/g, ''); e.target.value = maskBR(d); }
+  if (e.target.id === 'pPhone') { const d = e.target.value.replace(/\D/g, ''); e.target.value = maskBR(d); }
 });
 app.addEventListener('change', async (e) => {
   if (e.target.id === 't1' || e.target.id === 't2') $('#acceptTerms').disabled = !($('#t1').checked && $('#t2').checked);
   if (e.target.id === 'photo' && e.target.files[0]) {
-    try { const blob = await resizeImage(e.target.files[0]); S.draft.photoBlob = blob; S.draft.photoPreview = URL.createObjectURL(blob); render(); }
+    try { S.draft.photoData = await resizeImage(e.target.files[0]); render(); }
     catch (err) { toast(err.message); }
-  }
-  if (e.target.id === 'video' && e.target.files[0]) {
-    const f = e.target.files[0];
-    if (f.size > MAX_VIDEO_MB * 1024 * 1024) return toast(`O vídeo precisa ter até ${MAX_VIDEO_MB} MB.`);
-    const dur = await videoDuration(f);
-    if (!(dur > 0)) return toast('Não consegui ler esse vídeo. Tente MP4.');
-    if (dur > MAX_VIDEO_S + 0.5) return toast(`O vídeo precisa ter até ${MAX_VIDEO_S} segundos (este tem ${Math.round(dur)}).`);
-    S.draft.videoFile = f; S.draft.videoPreview = URL.createObjectURL(f); S.draft.removeVideo = false; render();
   }
 });
 app.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
-  if (e.target.id === 'tel') A.sendCode();
-  if (e.target.id === 'otp') A.verify();
   if (e.target.id === 'pTag') {
     e.preventDefault(); const t = e.target.value.trim().replace(/^#/, ''); if (!t) return;
     if (profane(t)) { $('#pErr').textContent = 'Esse interesse contém termos não permitidos.'; return; }
