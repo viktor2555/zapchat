@@ -1,17 +1,14 @@
 // ─────────────────────────────────────────────────────────────
-//  COLE AQUI A CONFIGURAÇÃO DO SEU PROJETO FIREBASE
-//  Console do Firebase → Configurações do projeto → Seus apps → App da Web
-//  Esses valores são públicos por natureza (não são senha); a segurança
-//  vem das regras do Firestore/Storage e das Cloud Functions.
+//  Configuração do projeto Firebase do Zapchat (zapchat-a8b1a)
+//  Esses valores são públicos por natureza (não são senha);
+//  a segurança vem das regras do Firestore.
+//  Confira o apiKey copiando direto do console do Firebase.
 // ─────────────────────────────────────────────────────────────
 export const firebaseConfig = {
-  apiKey: 'COLE_AQUI',
-  authDomain: 'seu-projeto.firebaseapp.com',
-  projectId: 'seu-projeto',
-  storageBucket: 'seu-projeto.firebasestorage.app',
-  messagingSenderId: '000000000000',
-  appId: '1:000000000000:web:0000000000000000',
+  apiKey: 'AIzaSyCwnUnpahV0hkJYuguju1NpFaJZO-yGLeI',
+  authDomain: 'zapchat-a8b1a.firebaseapp.com',
+  projectId: 'zapchat-a8b1a',
+  storageBucket: 'zapchat-a8b1a.firebasestorage.app',
+  messagingSenderId: '915569273511',
+  appId: '1:915569273511:web:17d4b0dae2bc39881f8982',
 };
-
-// Região onde as Cloud Functions foram publicadas (São Paulo)
-export const FUNCTIONS_REGION = 'southamerica-east1';
